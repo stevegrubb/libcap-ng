@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -113,6 +114,66 @@ static capng_results_t expected_caps_result(uint64_t set, unsigned int last)
 	return CAPNG_PARTIAL;
 }
 
+/*
+ * capng_name_to_capability parses names that utilities such as filecap
+ * take from the command line. Anchor known names to the header constants,
+ * then check that every name the library prints parses back.
+ */
+static void test_name_to_capability(unsigned int last)
+{
+	static const struct {
+		const char *name;
+		int value;
+	} known[] = {
+		{ "chown", CAP_CHOWN },
+		{ "CHOWN", CAP_CHOWN },
+		{ "setpcap", CAP_SETPCAP },
+		{ "Net_Raw", CAP_NET_RAW },
+		{ "sys_admin", CAP_SYS_ADMIN },
+		{ "setfcap", CAP_SETFCAP },
+	};
+	static const char *const invalid[] = {
+		"", "chow", "chown ", " chown", "chownx", "not_a_capability",
+	};
+	unsigned int i;
+
+	for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
+		if (capng_name_to_capability(known[i].name) != known[i].value) {
+			printf("Failed name_to_capability for %s\n",
+			       known[i].name);
+			abort();
+		}
+	}
+	for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+		if (capng_name_to_capability(invalid[i]) >= 0) {
+			printf("name_to_capability accepted \"%s\"\n",
+			       invalid[i]);
+			abort();
+		}
+	}
+	for (i = 0; i <= last; i++) {
+		const char *name = capng_capability_to_name(i);
+		char upper[64];
+		size_t j;
+
+		if (name == NULL) {
+			printf("No name for capability %u\n", i);
+			abort();
+		}
+		/* cap_N is printed for capabilities newer than the table. */
+		if (strncmp(name, "cap_", 4) == 0)
+			continue;
+		for (j = 0; name[j] && j < sizeof(upper) - 1; j++)
+			upper[j] = toupper((unsigned char)name[j]);
+		upper[j] = 0;
+		if (capng_name_to_capability(name) != (int)i ||
+		    capng_name_to_capability(upper) != (int)i) {
+			printf("Name %s does not parse back to %u\n", name, i);
+			abort();
+		}
+	}
+}
+
 int main(void)
 {
 	int rc;
@@ -133,6 +194,7 @@ int main(void)
 		puts("capng_last_cap does not bound the valid capabilities");
 		abort();
 	}
+	test_name_to_capability(last);
 
 	/* A counted list applies every entry or, if rejected, none. */
 	{
