@@ -250,9 +250,11 @@ int main(int argc, char *argv[])
 			break;
 		case 2:
 			capng_clear(CAPNG_SELECT_CAPS);
-			if (ambient)
-				capng_update(CAPNG_ADD, CAPNG_AMBIENT,
-					     CAP_CHOWN);
+			if (ambient && capng_update(CAPNG_ADD, CAPNG_AMBIENT,
+						    CAP_CHOWN)) {
+				fprintf(stderr, "capng_update failed\n");
+				return 1;
+			}
 			if (lock) {
 				if (capng_lock()) {
 					fprintf(stderr, "capng_lock failed\n");
@@ -278,12 +280,15 @@ int main(int argc, char *argv[])
 			int rc;
 
 			capng_clear(CAPNG_SELECT_BOTH);
-			capng_update(CAPNG_ADD, CAPNG_EFFECTIVE|CAPNG_PERMITTED,
-					CAP_CHOWN);
-			if (ambient)
-				capng_update(CAPNG_ADD,
-					     CAPNG_INHERITABLE|CAPNG_AMBIENT,
-					     CAP_CHOWN);
+			if (capng_update(CAPNG_ADD,
+					 CAPNG_EFFECTIVE|CAPNG_PERMITTED,
+					 CAP_CHOWN) ||
+			    (ambient && capng_update(CAPNG_ADD,
+					CAPNG_INHERITABLE|CAPNG_AMBIENT,
+					CAP_CHOWN))) {
+				fprintf(stderr, "capng_update failed\n");
+				return 1;
+			}
 			if (which == 4)
 				rc = capng_change_id(99, 99,
 				CAPNG_INIT_SUPP_GRP | CAPNG_CLEAR_BOUNDING);
