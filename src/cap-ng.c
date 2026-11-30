@@ -493,18 +493,18 @@ void capng_clear(capng_select_t set)
 	if (set & CAPNG_SELECT_CAPS)
 		memset(&m.data, 0, sizeof(cap_data_t));
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-	if (set & CAPNG_SELECT_BOUNDS) {
-		memset(m.bounds, 0, sizeof(m.bounds));
-		mark_bounding_set_changed(&m);
+	if (HAVE_PR_CAPBSET_DROP) {
+		if (set & CAPNG_SELECT_BOUNDS) {
+			memset(m.bounds, 0, sizeof(m.bounds));
+			mark_bounding_set_changed(&m);
+		}
 	}
-}
 #endif
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-	if (set & CAPNG_SELECT_AMBIENT)
-		memset(m.ambient, 0, sizeof(m.ambient));
-}
+	if (HAVE_PR_CAP_AMBIENT) {
+		if (set & CAPNG_SELECT_AMBIENT)
+			memset(m.ambient, 0, sizeof(m.ambient));
+	}
 #endif
 	m.state = CAPNG_INIT;
 }
@@ -531,23 +531,23 @@ void capng_fill(capng_select_t set)
 		}
 	}
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-	if (set & CAPNG_SELECT_BOUNDS) {
-		unsigned i;
-		for (i=0; i<sizeof(m.bounds)/sizeof(__u32); i++)
-			m.bounds[i] = 0xFFFFFFFFU;
-		mark_bounding_set_changed(&m);
+	if (HAVE_PR_CAPBSET_DROP) {
+		if (set & CAPNG_SELECT_BOUNDS) {
+			unsigned i;
+			for (i=0; i<sizeof(m.bounds)/sizeof(__u32); i++)
+				m.bounds[i] = 0xFFFFFFFFU;
+			mark_bounding_set_changed(&m);
+		}
 	}
-}
 #endif
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-	if (set & CAPNG_SELECT_AMBIENT) {
-		unsigned i;
-		for (i=0; i<sizeof(m.ambient)/sizeof(__u32); i++)
-			m.ambient[i] = 0xFFFFFFFFU;
+	if (HAVE_PR_CAP_AMBIENT) {
+		if (set & CAPNG_SELECT_AMBIENT) {
+			unsigned i;
+			for (i=0; i<sizeof(m.ambient)/sizeof(__u32); i++)
+				m.ambient[i] = 0xFFFFFFFFU;
+		}
 	}
-}
 #endif
 	m.state = CAPNG_INIT;
 }
@@ -776,20 +776,20 @@ int capng_get_caps_process(void)
 	if (rc == 0) {
 		m.state = CAPNG_INIT;
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-		rc = get_bounding_set();
-		if (rc < 0) {
-			invalidate_process_caps();
-			return rc;
+		if (HAVE_PR_CAPBSET_DROP) {
+			rc = get_bounding_set();
+			if (rc < 0) {
+				invalidate_process_caps();
+				return rc;
+			}
 		}
-}
 #endif
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-		rc = get_ambient_set();
-		if (rc < 0)
-			invalidate_process_caps();
-}
+		if (HAVE_PR_CAP_AMBIENT) {
+			rc = get_ambient_set();
+			if (rc < 0)
+				invalidate_process_caps();
+		}
 #endif
 	}
 
@@ -948,12 +948,12 @@ static void update_bounding_set(capng_act_t action, unsigned int capability,
 	unsigned int idx)
 {
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-	if (action == CAPNG_ADD)
-		m.bounds[idx] |= MASK(capability);
-	else
-		m.bounds[idx] &= ~(MASK(capability));
-}
+	if (HAVE_PR_CAPBSET_DROP) {
+		if (action == CAPNG_ADD)
+			m.bounds[idx] |= MASK(capability);
+		else
+			m.bounds[idx] &= ~(MASK(capability));
+	}
 #endif
 }
 
@@ -961,12 +961,12 @@ static void update_ambient_set(capng_act_t action, unsigned int capability,
 	unsigned int idx)
 {
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-	if (action == CAPNG_ADD)
-		m.ambient[idx] |= MASK(capability);
-	else
-		m.ambient[idx] &= ~(MASK(capability));
-}
+	if (HAVE_PR_CAP_AMBIENT) {
+		if (action == CAPNG_ADD)
+			m.ambient[idx] |= MASK(capability);
+		else
+			m.ambient[idx] &= ~(MASK(capability));
+	}
 #endif
 }
 
@@ -1094,43 +1094,49 @@ int capng_apply(capng_select_t set)
 
 	if (set & CAPNG_SELECT_BOUNDS) {
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-		struct cap_ng state;
-		memcpy(&state, &m, sizeof(state)); /* save state */
-		if (capng_get_caps_process()) {
-			/*
-			 * The failed probe replaced the staged sets. Restore
-			 * the caller's policy, then continue like the other
-			 * bounding failures so the remaining sets still drop.
-			 */
-			memcpy(&m, &state, sizeof(m));
-			rc = -9;
-			goto try_caps;
-		}
-		if (capng_have_capability(CAPNG_EFFECTIVE, CAP_SETPCAP)) {
-			unsigned int i;
-			memcpy(&m, &state, sizeof(m)); /* restore state */
-			for (i=0; i <= last_cap; i++) {
-				if (capng_have_capability(CAPNG_BOUNDING_SET,
-								 i) == 0) {
-				    if (prctl(PR_CAPBSET_DROP, i, 0, 0, 0) <0) {
-					rc = -2;
-					goto try_caps;
-				    }
-				}
-			}
-			if (get_bounding_set() < 0) {
-				rc = -3;
+		if (HAVE_PR_CAPBSET_DROP) {
+			struct cap_ng state;
+			memcpy(&state, &m, sizeof(state)); /* save state */
+			if (capng_get_caps_process()) {
+				/*
+				 * The failed probe replaced the staged
+				 * sets. Restore the caller's policy, then
+				 * continue like the other bounding
+				 * failures so the remaining sets still
+				 * drop.
+				 */
+				memcpy(&m, &state, sizeof(m));
+				rc = -9;
 				goto try_caps;
 			}
-			clear_bounding_set_changed(&m);
-			m.state = CAPNG_APPLIED;
-		} else {
-			memcpy(&m, &state, sizeof(m)); /* restore state */
-			rc = -4;
-			goto try_caps;
+			if (capng_have_capability(CAPNG_EFFECTIVE,
+						  CAP_SETPCAP)) {
+				unsigned int i;
+				/* restore state */
+				memcpy(&m, &state, sizeof(m));
+				for (i=0; i <= last_cap; i++) {
+					if (capng_have_capability(
+						CAPNG_BOUNDING_SET, i) == 0) {
+						if (prctl(PR_CAPBSET_DROP, i,
+							  0, 0, 0) <0) {
+							rc = -2;
+							goto try_caps;
+						}
+					}
+				}
+				if (get_bounding_set() < 0) {
+					rc = -3;
+					goto try_caps;
+				}
+				clear_bounding_set_changed(&m);
+				m.state = CAPNG_APPLIED;
+			} else {
+				/* restore state */
+				memcpy(&m, &state, sizeof(m));
+				rc = -4;
+				goto try_caps;
+			}
 		}
-}
 #endif
 	}
 
@@ -1157,34 +1163,38 @@ try_caps:
 	// time we get here.
 	if (set & CAPNG_SELECT_AMBIENT) {
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-		if (capng_have_capabilities(CAPNG_SELECT_AMBIENT) ==
+		if (HAVE_PR_CAP_AMBIENT) {
+			if (capng_have_capabilities(CAPNG_SELECT_AMBIENT) ==
 								CAPNG_NONE) {
-			if (prctl(PR_CAP_AMBIENT,
-				   PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0) {
-				rc = -6;
-				goto out;
-			}
-		} else {
-			unsigned int i;
+				if (prctl(PR_CAP_AMBIENT,
+					  PR_CAP_AMBIENT_CLEAR_ALL,
+					  0, 0, 0) < 0) {
+					rc = -6;
+					goto out;
+				}
+			} else {
+				unsigned int i;
 
-			// Clear them all
-			if (prctl(PR_CAP_AMBIENT,
-				   PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0) {
-				rc = -7;
-				goto out;
+				// Clear them all
+				if (prctl(PR_CAP_AMBIENT,
+					  PR_CAP_AMBIENT_CLEAR_ALL,
+					  0, 0, 0) < 0) {
+					rc = -7;
+					goto out;
+				}
+				for (i=0; i <= last_cap; i++) {
+					if (capng_have_capability(
+						CAPNG_AMBIENT, i))
+						if (prctl(PR_CAP_AMBIENT,
+							  PR_CAP_AMBIENT_RAISE,
+							  i, 0, 0) < 0) {
+							rc = -8;
+							goto out;
+						}
+				}
 			}
-			for (i=0; i <= last_cap; i++) {
-				if (capng_have_capability(CAPNG_AMBIENT, i))
-					if (prctl(PR_CAP_AMBIENT,
-					    PR_CAP_AMBIENT_RAISE, i, 0, 0) < 0){
-						rc = -8;
-						goto out;
-					}
-			}
+			m.state = CAPNG_APPLIED;
 		}
-		m.state = CAPNG_APPLIED;
-}
 #endif
 	}
 out:
@@ -1412,20 +1422,20 @@ int capng_change_id(int uid, int gid, capng_flags_t flag)
 
 	// Make sure the temporary transition caps we may need are present.
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-	// If newer kernel, we need setpcap to change the bounding set
-	if ((flag & CAPNG_CLEAR_BOUNDING) ||
-			((flag & CAPNG_APPLY_BOUNDING) &&
-			m.bounds_state_changed)) {
-		if (add_transition_cap(&tmp_caps, TMP_SETPCAP_E,
-				       CAPNG_EFFECTIVE, CAP_SETPCAP) ||
-		    add_transition_cap(&tmp_caps, TMP_SETPCAP_P,
-				       CAPNG_PERMITTED, CAP_SETPCAP)) {
-			ret = -3;
-			goto out;
+	if (HAVE_PR_CAPBSET_DROP) {
+		// If newer kernel, we need setpcap to change the bounding set
+		if ((flag & CAPNG_CLEAR_BOUNDING) ||
+				((flag & CAPNG_APPLY_BOUNDING) &&
+				m.bounds_state_changed)) {
+			if (add_transition_cap(&tmp_caps, TMP_SETPCAP_E,
+					       CAPNG_EFFECTIVE, CAP_SETPCAP) ||
+			    add_transition_cap(&tmp_caps, TMP_SETPCAP_P,
+					       CAPNG_PERMITTED, CAP_SETPCAP)) {
+				ret = -3;
+				goto out;
+			}
 		}
 	}
-}
 #endif
 	/*
 	 * Supplementary groups need SETGID even when the primary gid stays
@@ -1821,9 +1831,9 @@ static int check_inheritable(unsigned int capability, unsigned int idx)
 static int bounds_bit_check(unsigned int capability, unsigned int idx)
 {
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-	return MASK(capability) & m.bounds[idx] ? 1 : 0;
-}
+	if (HAVE_PR_CAPBSET_DROP) {
+		return MASK(capability) & m.bounds[idx] ? 1 : 0;
+	}
 #endif
 	return 0;
 }
@@ -1831,9 +1841,9 @@ if (HAVE_PR_CAPBSET_DROP) {
 static int ambient_bit_check(unsigned int capability, unsigned int idx)
 {
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-	return MASK(capability) & m.ambient[idx] ? 1 : 0;
-}
+	if (HAVE_PR_CAP_AMBIENT) {
+		return MASK(capability) & m.ambient[idx] ? 1 : 0;
+	}
 #endif
 	return 0;
 }
@@ -1930,18 +1940,19 @@ char *capng_print_caps_numeric(capng_print_t where, capng_select_t set)
 			}
 		}
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-		if (set & CAPNG_SELECT_BOUNDS)
-			printf("Bounding Set: %08X, %08X\n",
-				m.bounds[1] & UPPER_MASK, m.bounds[0]);
-}
+		if (HAVE_PR_CAPBSET_DROP) {
+			if (set & CAPNG_SELECT_BOUNDS)
+				printf("Bounding Set: %08X, %08X\n",
+					m.bounds[1] & UPPER_MASK, m.bounds[0]);
+		}
 #endif
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-		if (set & CAPNG_SELECT_AMBIENT)
-			printf("Ambient:      %08X, %08X\n",
-				m.ambient[1] & UPPER_MASK, m.ambient[0]);
-}
+		if (HAVE_PR_CAP_AMBIENT) {
+			if (set & CAPNG_SELECT_AMBIENT)
+				printf("Ambient:      %08X, %08X\n",
+					m.ambient[1] & UPPER_MASK,
+					m.ambient[0]);
+		}
 #endif
 	} else if (where == CAPNG_PRINT_BUFFER) {
 		if (set & CAPNG_SELECT_CAPS) {
@@ -1975,41 +1986,43 @@ if (HAVE_PR_CAP_AMBIENT) {
 		}
 		if (set & CAPNG_SELECT_BOUNDS) {
 #ifdef PR_CAPBSET_DROP
-if (HAVE_PR_CAPBSET_DROP) {
-			char *s;
-			// If ptr is NULL, we only room for bounding and ambient
-			if (ptr == NULL ) {
-				ptr = malloc(80);
-				if (ptr == NULL)
-					return ptr;
-				*ptr = 0;
-				s = ptr;
-			} else
-				s = ptr + strlen(ptr);
-			// prints 34 + 1 chars
-			snprintf(s, 40, "Bounding Set: %08X, %08X\n",
-					m.bounds[1] & UPPER_MASK, m.bounds[0]);
-}
+			if (HAVE_PR_CAPBSET_DROP) {
+				char *s;
+				// If ptr is NULL, we only room for bounding
+				// and ambient
+				if (ptr == NULL ) {
+					ptr = malloc(80);
+					if (ptr == NULL)
+						return ptr;
+					*ptr = 0;
+					s = ptr;
+				} else
+					s = ptr + strlen(ptr);
+				// prints 34 + 1 chars
+				snprintf(s, 40, "Bounding Set: %08X, %08X\n",
+						m.bounds[1] & UPPER_MASK,
+						m.bounds[0]);
+			}
 #endif
 		}
 		if (set & CAPNG_SELECT_AMBIENT) {
 #ifdef PR_CAP_AMBIENT
-if (HAVE_PR_CAP_AMBIENT) {
-			char *s;
-			// If ptr is NULL, we only have room for ambient
-			if (ptr == NULL ) {
-				ptr = malloc(40);
-				if (ptr == NULL)
-					return ptr;
-				*ptr = 0;
-				s = ptr;
-			} else
-				s = ptr + strlen(ptr);
-			// prints 33 + 1 chars
-			snprintf(s, 40, "Ambient Set: %08X, %08X\n",
-					m.ambient[1] & UPPER_MASK,
-					m.ambient[0]);
-}
+			if (HAVE_PR_CAP_AMBIENT) {
+				char *s;
+				// If ptr is NULL, we only have room for ambient
+				if (ptr == NULL ) {
+					ptr = malloc(40);
+					if (ptr == NULL)
+						return ptr;
+					*ptr = 0;
+					s = ptr;
+				} else
+					s = ptr + strlen(ptr);
+				// prints 33 + 1 chars
+				snprintf(s, 40, "Ambient Set: %08X, %08X\n",
+						m.ambient[1] & UPPER_MASK,
+						m.ambient[0]);
+			}
 #endif
 		}
 	}
