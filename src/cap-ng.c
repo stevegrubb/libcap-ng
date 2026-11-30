@@ -864,7 +864,9 @@ int capng_get_caps_fd(int fd)
 #ifndef VFS_CAP_U32
 	return -1;
 #else
-	int rc;
+	int rc, saved_ver;
+	cap_data_t saved_data;
+	uid_t saved_rootid;
 #ifdef VFS_CAP_REVISION_3
 	struct vfs_ns_cap_data filedata = { 0 };
 #else
@@ -876,14 +878,32 @@ int capng_get_caps_fd(int fd)
 		return -1;
 
 	rc = fgetxattr(fd, XATTR_NAME_CAPS, &filedata, sizeof(filedata));
-	if (rc <= 0)
+	if (rc < 0)
 		return -1;
+	if (rc == 0) {
+		errno = EINVAL;
+		return -1;
+	}
 
+	/*
+	 * A malformed xattr describes one file, not this thread. Leave the
+	 * previous state in place, as for a file without capabilities, so a
+	 * scan can continue with the next file. Entering CAPNG_ERROR here
+	 * would make every later call in this thread fail, and filecap would
+	 * silently stop reporting capabilities for the rest of its walk.
+	 */
+	saved_data = m.data;
+	saved_ver = m.vfs_cap_ver;
+	saved_rootid = m.rootid;
 	rc = load_data(&filedata, rc);
 	if (rc == 0)
 		m.state = CAPNG_INIT;
-	else
-		m.state = CAPNG_ERROR; // If load data failed, malformed data
+	else {
+		m.data = saved_data;
+		m.vfs_cap_ver = saved_ver;
+		m.rootid = saved_rootid;
+		errno = EINVAL;
+	}
 
 	return rc;
 #endif

@@ -53,6 +53,9 @@ static struct vfs_cap_data written_data;
 static size_t written_size;
 static unsigned int write_count;
 static unsigned int remove_count;
+/* When set, fgetxattr returns these bytes instead of a valid revision. */
+static const unsigned char *mock_raw;
+static size_t mock_raw_size;
 
 static __le32 cpu_to_le32(uint32_t value)
 {
@@ -93,6 +96,15 @@ ssize_t fgetxattr(int fd, const char *name, void *value, size_t size)
 	if (strcmp(name, "security.capability") != 0) {
 		errno = ENODATA;
 		return -1;
+	}
+	if (mock_raw) {
+		if (size < mock_raw_size) {
+			errno = ERANGE;
+			return -1;
+		}
+		memset(value, 0xFF, size);
+		memcpy(value, mock_raw, mock_raw_size);
+		return mock_raw_size;
 	}
 
 #ifdef VFS_CAP_REVISION_3
@@ -299,10 +311,130 @@ static void test_revision_1_effective_flag(int fd)
 		abort();
 }
 
+/* Load a valid xattr that sets a rootid where the build supports one. */
+static void load_baseline(void)
+{
+#ifdef VFS_CAP_REVISION_3
+	mock_revision = MOCK_REVISION_3;
+#else
+	mock_revision = MOCK_REVISION_2;
+#endif
+	mock_raw = NULL;
+	if (capng_get_caps_fd(-1) != 0)
+		abort();
+}
+
+static void put_le32(unsigned char *p, uint32_t value)
+{
+	p[0] = value & 0xff;
+	p[1] = (value >> 8) & 0xff;
+	p[2] = (value >> 16) & 0xff;
+	p[3] = (value >> 24) & 0xff;
+}
+
+/*
+ * A malformed xattr must fail with EINVAL and leave the stored state as it
+ * was, like a file without capabilities. It must not poison the thread:
+ * filecap clears, loads, and queries each file in turn, so a sticky error
+ * would hide every capability after the first malformed file.
+ */
+static void test_malformed_xattrs(void)
+{
+	static const struct {
+		uint32_t magic;
+		size_t size;
+		const char *what;
+	} cases[] = {
+		{ VFS_CAP_REVISION_1, XATTR_CAPS_SZ_2, "revision 1, V2 size" },
+		{ VFS_CAP_REVISION_2, XATTR_CAPS_SZ_1, "revision 2, V1 size" },
+#ifdef VFS_CAP_REVISION_3
+		{ VFS_CAP_REVISION_2, XATTR_CAPS_SZ_3, "revision 2, V3 size" },
+		{ VFS_CAP_REVISION_3, XATTR_CAPS_SZ_2, "revision 3, V2 size" },
+#endif
+		{ 0x04000000U, XATTR_CAPS_SZ_2, "unknown revision" },
+		{ 0, 0, "empty value" },
+	};
+	unsigned char raw[32];
+	size_t i;
+
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		char *before, *after;
+		uid_t rootid;
+		int ver, rc;
+
+		/* The permitted bits differ from the baseline's. */
+		memset(raw, 0, sizeof(raw));
+		put_le32(raw, cases[i].magic | VFS_CAP_FLAGS_EFFECTIVE);
+		put_le32(raw + 4, 1U << CAP_SYS_ADMIN);
+		put_le32(raw + 12, 1U << (CAP_SYSLOG % 32));
+
+		load_baseline();
+		before = capng_print_caps_numeric(CAPNG_PRINT_BUFFER,
+						  CAPNG_SELECT_CAPS);
+		rootid = capng_get_rootid();
+		ver = m.vfs_cap_ver;
+		if (before == NULL)
+			abort();
+
+		mock_raw = raw;
+		mock_raw_size = cases[i].size;
+		errno = 0;
+		rc = capng_get_caps_fd(-1);
+		if (rc != -1 || errno != EINVAL) {
+			fprintf(stderr, "%s: rc %d errno %d, expected EINVAL\n",
+				cases[i].what, rc, errno);
+			abort();
+		}
+		after = capng_print_caps_numeric(CAPNG_PRINT_BUFFER,
+						 CAPNG_SELECT_CAPS);
+		/* A changed write version would drop the rootid on rewrite. */
+		if (after == NULL || strcmp(before, after) ||
+		    capng_get_rootid() != rootid || m.vfs_cap_ver != ver ||
+		    m.state < CAPNG_INIT) {
+			fprintf(stderr, "%s changed the stored state\n",
+				cases[i].what);
+			abort();
+		}
+		free(before);
+		free(after);
+
+		/*
+		 * Repeat filecap's per-file sequence. With a cleared state the
+		 * file has no capabilities; the query must not fall back to
+		 * reading this process.
+		 */
+		capng_clear(CAPNG_SELECT_BOTH);
+		if (capng_get_caps_fd(-1) != -1 || errno != EINVAL ||
+		    m.state < CAPNG_INIT ||
+		    capng_have_capabilities(CAPNG_SELECT_CAPS) != CAPNG_NONE ||
+		    capng_have_permitted_capabilities() != CAPNG_NONE) {
+			fprintf(stderr, "%s: cleared state not kept\n",
+				cases[i].what);
+			abort();
+		}
+
+		/* The next well-formed file still loads. */
+		mock_raw = NULL;
+		mock_revision = MOCK_REVISION_2;
+		capng_clear(CAPNG_SELECT_BOTH);
+		if (capng_get_caps_fd(-1) != 0) {
+			fprintf(stderr, "%s poisoned later loads\n",
+				cases[i].what);
+			abort();
+		}
+		check_numeric_caps("Effective:   00000000, 00000000\n"
+				   "Permitted:   00000004, 00000001\n"
+				   "Inheritable: 00000008, 00000020\n");
+	}
+	mock_raw = NULL;
+}
+
 int main(void)
 {
 	FILE *file;
 	int fd;
+
+	test_malformed_xattrs();
 
 #ifdef VFS_CAP_REVISION_3
 	mock_revision = MOCK_REVISION_3;
