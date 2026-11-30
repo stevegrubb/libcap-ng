@@ -893,6 +893,62 @@ static void render_collected_report(const char *name)
 	free_model(&m);
 }
 
+#if defined(SO_REUSEPORT) && defined(__NR_pidfd_open) && \
+	defined(__NR_pidfd_getfd)
+static unsigned long socket_inode(int fd)
+{
+	struct stat st;
+
+	if (fstat(fd, &st))
+		fail("Cannot stat test socket");
+	return (unsigned long)st.st_ino;
+}
+
+/*
+ * The reuseport flag is read through a duplicate of the target's fd, and
+ * the target can reuse that fd number for another socket after netcap read
+ * the /proc link. Reproduce that with this process's own sockets: the
+ * probe must report only the socket the link named.
+ */
+static void test_reuseport_fd_reuse(void)
+{
+	int named, other, one = 1, rc;
+	unsigned long named_inode;
+
+	named = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	other = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (named < 0 || other < 0) {
+		puts("Skipping reuseport probe test: no AF_INET sockets");
+		goto out;
+	}
+	if (setsockopt(other, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)))
+		fail("Cannot set SO_REUSEPORT on test socket");
+	named_inode = socket_inode(named);
+
+	/* The probe itself must work before the reuse case means anything. */
+	rc = probe_target_reuseport(getpid(), other, socket_inode(other));
+	if (rc < 0) {
+		/* Kernels before 5.6 and some sandboxes refuse pidfd_getfd. */
+		printf("Skipping reuseport probe test: %s\n", strerror(errno));
+		goto out;
+	}
+	if (rc != 1 ||
+	    probe_target_reuseport(getpid(), named, named_inode) != 0)
+		fail("Reuseport probe misreported the named socket");
+
+	/* fd "named" now refers to the reuseport socket, not named_inode. */
+	if (dup2(other, named) != named)
+		fail("Cannot reuse test socket fd");
+	if (probe_target_reuseport(getpid(), named, named_inode) != -1)
+		fail("Reuseport flag attributed to a socket after fd reuse");
+out:
+	if (named >= 0)
+		close(named);
+	if (other >= 0)
+		close(other);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "--invalid-utf8-json")) {
@@ -935,6 +991,10 @@ int main(int argc, char **argv)
 #endif
 	test_inet_diag_messages();
 	test_diag_dump_integrity();
+#if defined(SO_REUSEPORT) && defined(__NR_pidfd_open) && \
+	defined(__NR_pidfd_getfd)
+	test_reuseport_fd_reuse();
+#endif
 	puts("Advanced netcap tests passed");
 	return 0;
 }

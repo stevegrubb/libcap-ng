@@ -1474,6 +1474,33 @@ static int probe_reuseport_fd(int fd)
 }
 
 /*
+ * probe_target_reuseport - probe SO_REUSEPORT on one socket of @pid.
+ * @pid: process id owning @fdnum.
+ * @fdnum: fd number that /proc/@pid/fd showed for @inode.
+ * @inode: socket inode the fd link named.
+ *
+ * The target can close @fdnum and reuse the number for another socket
+ * between reading the link and duplicating the fd. Check that the
+ * duplicate is still the socket the link named, or another socket's flag
+ * would be reported for @inode.
+ * Returns 1/0 for the socket's flag, or -1 when it cannot be probed.
+ */
+static int probe_target_reuseport(int pid, int fdnum, unsigned long inode)
+{
+	struct stat st;
+	int dupfd, rc = -1;
+
+	dupfd = dup_target_fd(pid, fdnum);
+	if (dupfd < 0)
+		return -1;
+	if (fstat(dupfd, &st) == 0 && S_ISSOCK(st.st_mode) &&
+	    (unsigned long)st.st_ino == inode)
+		rc = probe_reuseport_fd(dupfd);
+	close(dupfd);
+	return rc;
+}
+
+/*
  * collect_proc_inodes - build inode ownership map from /proc/<pid>/fd links.
  * @m: model receiving process entries and inode->process associations.
  *
@@ -1520,7 +1547,6 @@ static void collect_proc_inodes(struct model *m)
 			ssize_t l;
 			unsigned long inode;
 			int fdnum;
-			int dupfd;
 			int reuseport;
 			struct inode_proc *ip;
 
@@ -1553,16 +1579,12 @@ static void collect_proc_inodes(struct model *m)
 			fdnum = atoi(fdent->d_name);
 			if (fdnum < 0)
 				continue;
-			dupfd = dup_target_fd(pid, fdnum);
-			if (dupfd < 0)
-				continue;
 			/*
 			 * Probe SO_REUSEPORT here because this is the only stage with both
 			 * a live target socket and the owning process context; store the
 			 * result on inode_proc so endpoint projection can reuse it later.
 			 */
-			reuseport = probe_reuseport_fd(dupfd);
-			close(dupfd);
+			reuseport = probe_target_reuseport(pid, fdnum, inode);
 			if (reuseport != 1)
 				continue;
 			ip = lookup_inode(m, inode);
