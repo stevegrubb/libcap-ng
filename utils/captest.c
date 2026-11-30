@@ -72,12 +72,16 @@ static void report(void)
 					capng_have_capability(CAPNG_EFFECTIVE,
 						 CAP_SETUID)) {
 			printf("Attempting to regain root...");
-			setuid(0);
-			getresuid(&uid, &euid, &suid);
+			/*
+			 * This is a probe, so a failure is an expected result.
+			 * Report the IDs the kernel holds afterwards.
+			 */
+			if (setuid(0) == 0)
+				getresuid(&uid, &euid, &suid);
 			if (uid == 0) {
 				printf("SUCCESS - PRIVILEGE ESCALATION POSSIBLE\n");
-				setgid(0);
-				getresgid(&gid, &egid, &sgid);
+				if (setgid(0) == 0)
+					getresgid(&gid, &egid, &sgid);
 				escalated = 1;
 			} else
 				printf("FAILED\n");
@@ -194,10 +198,10 @@ static void report(void)
 			printf("SUCCESS\n");
 		else
 			printf("FAILED\n");
-		if (text)
-			system("/usr/bin/captest --no-child --text");
-		else
-			system("/usr/bin/captest --no-child");
+		rc = system(text ? "/usr/bin/captest --no-child --text" :
+				   "/usr/bin/captest --no-child");
+		if (rc != 0)
+			fprintf(stderr, "Child report did not complete\n");
 	}
 }
 
