@@ -121,23 +121,31 @@ static capng_results_t expected_caps_result(uint64_t set, unsigned int last)
  * the cap_N form used for capabilities newer than the name table.
  */
 /*
- * Callers detect CAPNG_SET_NO_NEW_PRIVS with #ifdef. It is an enum value, so
- * the header must also define it as a macro or the test below is always
+ * Callers detect CAPNG_SET_NO_NEW_PRIVS with #ifdef, either through the
+ * documented CAPNG_SUPPORTS_NO_NEW_PRIVS or through the flag's own name.
+ * The flag is an enum value, so without its macro the second test is always
  * false and the flag is silently dropped.
  */
+#ifndef CAPNG_SUPPORTS_NO_NEW_PRIVS
+#error "CAPNG_SUPPORTS_NO_NEW_PRIVS is not defined"
+#endif
 #ifndef CAPNG_SET_NO_NEW_PRIVS
 #error "CAPNG_SET_NO_NEW_PRIVS cannot be detected with #ifdef"
 #endif
 static void test_no_new_privs_detection(void)
 {
-	unsigned int flags = CAPNG_CLEAR_BOUNDING;
+	unsigned int supported = CAPNG_CLEAR_BOUNDING;
+	unsigned int by_name = CAPNG_CLEAR_BOUNDING;
 
-#ifdef CAPNG_SET_NO_NEW_PRIVS
-	flags |= CAPNG_SET_NO_NEW_PRIVS;
+#ifdef CAPNG_SUPPORTS_NO_NEW_PRIVS
+	supported |= CAPNG_SET_NO_NEW_PRIVS;
 #endif
-	/* The macro must name the enum value, not merely exist. */
-	if (flags != (CAPNG_CLEAR_BOUNDING | 64U)) {
-		puts("CAPNG_SET_NO_NEW_PRIVS macro has the wrong value");
+#ifdef CAPNG_SET_NO_NEW_PRIVS
+	by_name |= CAPNG_SET_NO_NEW_PRIVS;
+#endif
+	/* The flag's macro must name the enum value, not merely exist. */
+	if (supported != (CAPNG_CLEAR_BOUNDING | 64U) || by_name != supported) {
+		puts("CAPNG_SET_NO_NEW_PRIVS detection gave the wrong flags");
 		abort();
 	}
 }
