@@ -401,6 +401,90 @@ def compare_follow_cli(text, report=None):
     return None
 
 
+# The "needs" workload's capabilities, fixed by its design and confirmed by
+# the workload's own reads: CAP_SYS_RESOURCE raises a hard limit before its
+# capset, CAP_SYS_NICE lowers its nice value after it, and a second raise
+# of the hard limit is denied.
+NEEDS_INIT = ["sys_resource"]
+NEEDS_OPERATIONAL = ["sys_nice"]
+NEEDS_ALL = ["sys_nice", "sys_resource"]
+NEEDS_RESOURCE_REASONS = ("Used by prlimit64", "Used by setrlimit")
+
+
+def _names(entries):
+    return [entry["name"] for entry in entries]
+
+
+def compare_needs_cli(text, report):
+    """Check cap-audit's JSON report against the workload's known needs."""
+    if "Application exited with status 77" in text:
+        return "Workload prerequisite unavailable; see log"
+    if "Application exited with status 0" not in text:
+        raise AssertionError("Audited workload did not exit successfully")
+    obj = json.loads(report)
+    if not obj.get("observation", {}).get("collection_complete"):
+        raise AssertionError("CLI collection did not complete")
+    if (obj["successful_capset_calls"] != 1 or
+            not obj["capability_drop_observed"]):
+        raise AssertionError("CLI missed the workload's capability drop")
+    expected = [(pid, m) for (_, pid), v in records(text)["EXP"].items() for m in v]
+    observed = [(int(pid), tuple(int(m, 16) for m in (e, p, i)))
+                for pid, e, p, i in re.findall(
+        r"\[CAPSET\] pid=(\d+) effective=0x([0-9a-f]+) "
+        r"permitted=0x([0-9a-f]+) inheritable=0x([0-9a-f]+)", text)]
+    if len(expected) != 1 or observed != expected:
+        raise AssertionError("CLI capset masks differ from capget")
+    required = obj["required_capabilities"]
+    if _names(required) != NEEDS_ALL:
+        raise AssertionError("Required capabilities {} differ from {}".format(
+            _names(required), NEEDS_ALL))
+    if _names(obj.get("initialization_capabilities", [])) != NEEDS_INIT:
+        raise AssertionError("Initialization capabilities differ from {}".format(
+            NEEDS_INIT))
+    if _names(obj.get("operational_capabilities", [])) != NEEDS_OPERATIONAL:
+        raise AssertionError("Operational capabilities differ from {}".format(
+            NEEDS_OPERATIONAL))
+    # SYS_RESOURCE: granted once before the drop, denied once after it.
+    counts = {entry["name"]: entry["checks"] for entry in required}
+    if (counts["sys_resource"] != {"total": 2, "granted": 1, "denied": 1} or
+            counts["sys_nice"] != {"total": 1, "granted": 1, "denied": 0}):
+        raise AssertionError("Capability check counts differ: {}".format(counts))
+    init = obj["initialization_capabilities"][0]
+    operational = obj["operational_capabilities"][0]
+    if (init.get("reason") not in NEEDS_RESOURCE_REASONS or
+            operational.get("reason") != "Used by setpriority"):
+        raise AssertionError("Capability reasons do not name the syscalls")
+    return None
+
+
+def compare_needs_text(text):
+    """Check the advice a user would act on against the known needs."""
+    if "Application exited with status 77" in text:
+        return "Workload prerequisite unavailable; see log"
+    if "Application exited with status 0" not in text:
+        raise AssertionError("Audited workload did not exit successfully")
+    if "RECOMMENDATIONS:" not in text or "Observation is incomplete" in text:
+        raise AssertionError("CLI did not produce complete recommendations")
+    # The snippet may wrap; it reflects only the operational set.
+    snippet = re.findall(r"if \(capng_updatev\(CAPNG_ADD, "
+                         r"CAPNG_EFFECTIVE\|CAPNG_PERMITTED,(.*?),\s*-1\)\) \{",
+                         text, re.S)
+    if (len(snippet) != 1 or
+            [c.strip() for c in snippet[0].split(",")] != ["CAP_SYS_NICE"]):
+        raise AssertionError("Programmatic snippet differs: {}".format(snippet))
+    # Deployment limits must also keep the initialization requirement.
+    expected = " ".join(NEEDS_ALL)
+    if re.findall(r"^    CapabilityBoundingSet=(.*)$", text, re.M) != [expected]:
+        raise AssertionError("systemd bounding set differs from " + expected)
+    if re.findall(r"^    filecap /path/to/binary (.*)$", text, re.M) != [expected]:
+        raise AssertionError("filecap recommendation differs from " + expected)
+    if re.findall(r"--cap-add=(\S+) \\$", text, re.M) != NEEDS_ALL:
+        raise AssertionError("Container recommendation differs from " + expected)
+    if "AmbientCapabilities=" in text:
+        raise AssertionError("Generic recommendation inferred ambient delivery")
+    return None
+
+
 class Run:
     def __init__(self, args, receipt):
         self.args = args
@@ -533,6 +617,14 @@ def run_suites(run):
                 run.test("cli-userns", [helpers / "cap-audit", "-v", "--",
                                        helper, "--work", "userns"],
                          compare_namespace_cli)
+                run.test("cli-needs", [helpers / "cap-audit", "-v", "-j", "--",
+                                       helper, "--work", "needs"],
+                         lambda text: compare_needs_cli(
+                             text, (run.directory /
+                                    "cli-needs.report.json").read_text()))
+                run.test("cli-needs-advice", [helpers / "cap-audit", "--",
+                                              helper, "--work", "needs"],
+                         compare_needs_text)
                 run.test("cli-follow", [helpers / "cap-audit", "-v", "-j",
                                        "--follow-descendants", "--",
                                        helper, "--work", "follow"],

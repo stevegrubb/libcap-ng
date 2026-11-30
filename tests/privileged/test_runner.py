@@ -10,7 +10,8 @@ import tempfile
 import unittest
 
 from run import (compare_cli, compare_events, compare_follow_cli,
-                 compare_namespace_cli, copy_program, execute)
+                 compare_namespace_cli, compare_needs_cli, compare_needs_text,
+                 copy_program, execute)
 
 
 def record(tag, masks, tid=10, pid=10):
@@ -257,6 +258,129 @@ class EventCheckerTest(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(AssertionError):
                 compare_cli(text.replace(old, new), "zero")
         self.assertIsNotNone(compare_cli("Application exited with status 77", "mixed"))
+
+
+# cap-audit's output for the "needs" workload's expected events, produced by
+# replaying them through the real event handler and analysis.
+NEEDS_ADVICE = """RECOMMENDATIONS:
+--------------------------------------------------------------------------------
+  Programmatic solution (C with libcap-ng):
+    #include <cap-ng.h>
+    ...
+    capng_clear(CAPNG_SELECT_BOTH);
+    if (capng_updatev(CAPNG_ADD, CAPNG_EFFECTIVE|CAPNG_PERMITTED, CAP_SYS_NICE,
+        -1)) {
+\tperror("capng_updatev");
+\texit(EXIT_FAILURE);
+    }
+
+  For systemd service:
+    [Service]
+    CapabilityBoundingSet=sys_nice sys_resource
+
+  For file capabilities (via filecap):
+    filecap /path/to/binary sys_nice sys_resource
+
+  For Docker/Podman:
+    docker run --user $(id -u):$(id -g) \\
+      --cap-drop=ALL \\
+      --cap-add=sys_nice \\
+      --cap-add=sys_resource \\
+      your-image:tag
+"""
+
+
+def needs_entry(name, total, granted, denied, reason):
+    return {"name": name, "reason": reason,
+            "checks": {"total": total, "granted": granted, "denied": denied}}
+
+
+class NeedsCheckerTest(unittest.TestCase):
+    """The recommendation must match a workload's known needs exactly."""
+
+    def report(self):
+        return {
+            "observation": {"collection_complete": True},
+            "successful_capset_calls": 1,
+            "capability_drop_observed": True,
+            "required_capabilities": [
+                needs_entry("sys_nice", 1, 1, 0, "Used by setpriority"),
+                needs_entry("sys_resource", 2, 1, 1, "Used by prlimit64")],
+            "initialization_capabilities": [
+                needs_entry("sys_resource", 1, 1, 0, "Used by prlimit64")],
+            "operational_capabilities": [
+                needs_entry("sys_nice", 1, 1, 0, "Used by setpriority")],
+        }
+
+    def test_json(self):
+        text = (record("EXP", (0x800000, 0x800000, 0)) +
+                "[CAPSET] pid=10 effective=0x800000 permitted=0x800000 "
+                "inheritable=0x0\nApplication exited with status 0\n")
+        self.assertIsNone(compare_needs_cli(text, json.dumps(self.report())))
+        reasons = self.report()
+        reasons["initialization_capabilities"][0]["reason"] = "Used by setrlimit"
+        self.assertIsNone(compare_needs_cli(text, json.dumps(reasons)))
+
+        def damaged(edit):
+            obj = self.report()
+            edit(obj)
+            return json.dumps(obj)
+        extra = needs_entry("sys_admin", 1, 1, 0, "Used by mount")
+        bad_reports = {
+            "extra required": damaged(
+                lambda o: o["required_capabilities"].append(extra)),
+            "missing required": damaged(
+                lambda o: o["required_capabilities"].pop()),
+            "init in operational": damaged(
+                lambda o: o["operational_capabilities"].append(
+                    needs_entry("sys_resource", 1, 0, 1, None))),
+            "missing init": damaged(
+                lambda o: o["initialization_capabilities"].clear()),
+            "denial lost": damaged(
+                lambda o: o["required_capabilities"][1]["checks"].update(
+                    total=1, denied=0)),
+            "denial counted as grant": damaged(
+                lambda o: o["required_capabilities"][1]["checks"].update(
+                    granted=2, denied=0)),
+            "wrong reason": damaged(
+                lambda o: o["operational_capabilities"][0].update(
+                    reason="Used by nice")),
+            "second capset": damaged(
+                lambda o: o.update(successful_capset_calls=2)),
+            "no drop": damaged(
+                lambda o: o.update(capability_drop_observed=False)),
+            "incomplete": damaged(
+                lambda o: o["observation"].update(collection_complete=False)),
+        }
+        for name, report in bad_reports.items():
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                compare_needs_cli(text, report)
+        for old, new in (("effective=0x800000", "effective=0x1000000"),
+                         ("status 0", "status 1")):
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                compare_needs_cli(text.replace(old, new),
+                                  json.dumps(self.report()))
+        self.assertIsNotNone(compare_needs_cli(
+            "Application exited with status 77", "{}"))
+
+    def test_advice(self):
+        text = NEEDS_ADVICE + "Application exited with status 0\n"
+        self.assertIsNone(compare_needs_text(text))
+        unwrapped = text.replace("CAP_SYS_NICE,\n        -1", "CAP_SYS_NICE, -1")
+        self.assertIsNone(compare_needs_text(unwrapped))
+        for old, new in (
+                ("CAP_SYS_NICE,\n", "CAP_SYS_NICE,\n        CAP_SYS_RESOURCE,"),
+                ("CAP_SYS_NICE,\n", "CAP_SYS_RESOURCE,\n"),
+                ("=sys_nice sys_resource", "=sys_nice"),
+                ("binary sys_nice sys_resource", "binary sys_nice"),
+                ("      --cap-add=sys_resource \\\n", ""),
+                ("--cap-drop=ALL \\\n",
+                 "--cap-drop=ALL \\\n      --cap-add=sys_admin \\\n"),
+                ("[Service]\n", "[Service]\n    AmbientCapabilities=sys_nice\n"),
+                ("RECOMMENDATIONS:", "Warning: Observation is incomplete"),
+                ("status 0", "status 1")):
+            with self.subTest(old=old), self.assertRaises(AssertionError):
+                compare_needs_text(text.replace(old, new, 1))
 
 
 if __name__ == "__main__":

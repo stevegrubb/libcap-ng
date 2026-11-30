@@ -496,6 +496,90 @@ static void foreign_namespace(void)
 	expected_check(SYS_sethostname, CAP_SYS_ADMIN, 0);
 }
 
+/* Lower the hard RLIMIT_NOFILE to @hard - 1, then try to raise it back. */
+static int raise_hard_nofile(rlim_t hard)
+{
+	struct rlimit lower = { hard - 1, hard - 1 }, raise = { hard - 1, hard };
+	struct rlimit now;
+
+	/* Lowering a limit never needs a capability. */
+	if (setrlimit(RLIMIT_NOFILE, &lower))
+		die("lower RLIMIT_NOFILE");
+	/* Raising the hard limit is exactly one CAP_SYS_RESOURCE check. */
+	if (setrlimit(RLIMIT_NOFILE, &raise))
+		return -1;
+	if (getrlimit(RLIMIT_NOFILE, &now) || now.rlim_max != hard) {
+		fprintf(stderr, "Raised RLIMIT_NOFILE was not applied\n");
+		exit(1);
+	}
+	return 0;
+}
+
+/*
+ * known_needs - a workload whose capability needs are known in advance.
+ *
+ * Initialization raises a hard resource limit (CAP_SYS_RESOURCE). A capset
+ * to just CAP_SYS_NICE starts cap-audit's operational phase. The workload
+ * then lowers its nice value (CAP_SYS_NICE) and tries to raise the hard
+ * limit again, which must be denied. Every effect is confirmed with an
+ * independent read, so the report can be compared with what the workload
+ * needed. Only this process's own limits and priority change.
+ */
+static void known_needs(void)
+{
+	struct masks op = { 1ULL << CAP_SYS_NICE, 1ULL << CAP_SYS_NICE, 0 };
+	struct rlimit nofile, no_nice = { 0, 0 };
+	int nice_before, nice_after;
+	uint64_t need = (1ULL << CAP_SYS_NICE) | (1ULL << CAP_SYS_RESOURCE);
+
+	if ((get_masks().e & need) != need) {
+		fprintf(stderr, "UNAVAILABLE: needs effective SYS_NICE and "
+			"SYS_RESOURCE\n");
+		exit(77);
+	}
+	if (getrlimit(RLIMIT_NOFILE, &nofile))
+		die("getrlimit");
+	errno = 0;
+	nice_before = getpriority(PRIO_PROCESS, 0);
+	if (errno)
+		die("getpriority");
+	if (nofile.rlim_max == RLIM_INFINITY || nofile.rlim_max < 2 ||
+	    nice_before <= -20) {
+		fprintf(stderr, "UNAVAILABLE: no finite NOFILE limit or "
+			"nice value to lower\n");
+		exit(77);
+	}
+	/* With no RLIMIT_NICE allowance, lowering nice needs SYS_NICE. */
+	if (setrlimit(RLIMIT_NICE, &no_nice))
+		die("lower RLIMIT_NICE");
+
+	/*
+	 * Nothing has been dropped yet, so EPERM here means the capabilities
+	 * are not valid in the initial user namespace, as in a container.
+	 */
+	if (raise_hard_nofile(nofile.rlim_max)) {
+		fprintf(stderr, "UNAVAILABLE: raising a hard limit needs "
+			"CAP_SYS_RESOURCE in the initial user namespace: %s\n",
+			strerror(errno));
+		exit(77);
+	}
+	install(op, _LINUX_CAPABILITY_VERSION_3);
+	if (setpriority(PRIO_PROCESS, 0, nice_before - 1))
+		die("lower nice value");
+	errno = 0;
+	nice_after = getpriority(PRIO_PROCESS, 0);
+	if (errno || nice_after != nice_before - 1) {
+		fprintf(stderr, "Lowered nice value was not applied\n");
+		exit(1);
+	}
+	errno = 0;
+	if (raise_hard_nofile(nofile.rlim_max) != -1 || errno != EPERM) {
+		fprintf(stderr, "Raising RLIMIT_NOFILE after the drop was "
+			"not denied\n");
+		exit(1);
+	}
+}
+
 static void workload(const char *mode)
 {
 	struct masks zero = { 0 };
@@ -519,6 +603,8 @@ static void workload(const char *mode)
 		foreign_namespace();
 	} else if (!strcmp(mode, "follow")) {
 		orphaned_descendant();
+	} else if (!strcmp(mode, "needs")) {
+		known_needs();
 	} else if (!strcmp(mode, "mixed")) {
 		install(mixed_masks(), _LINUX_CAPABILITY_VERSION_3);
 	} else if (!strcmp(mode, "v1")) {

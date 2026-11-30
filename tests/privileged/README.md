@@ -35,6 +35,15 @@ The initial suites are:
   runs `cap-audit --follow-descendants` on a workload whose child does its
   capability work only after the initial target has exited and the child has
   been reparented, and requires that work in a complete report.
+  `cli-needs` and `cli-needs-advice` audit a workload whose needs are fixed
+  by design and confirmed by its own reads: CAP_SYS_RESOURCE to raise its
+  hard file limit before its capset, CAP_SYS_NICE to lower its nice value
+  after it, and a second raise that must be denied. The JSON report must list
+  exactly those required, initialization and operational capabilities, with
+  matching check counts and reasons. Every recommendation a user would act on
+  (the libcap-ng snippet, systemd, filecap and container settings) must list
+  exactly the expected capabilities. Only the workload's own limits and
+  priority change.
 
 The lifecycle fixtures synchronize with thread exit or exec rather than sleeps.
 After joining the leader, the survivor also waits for its zombie state: on older
