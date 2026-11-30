@@ -1,4 +1,4 @@
-0.9.7
+1.0
 - fix IPv6 procfs address decoding in netcap
 - fix UTF8 text wrapping
 - Correct capng_apply_caps_fd behavior
