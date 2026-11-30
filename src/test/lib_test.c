@@ -120,6 +120,28 @@ static capng_results_t expected_caps_result(uint64_t set, unsigned int last)
  * then check that every name the library prints parses back, including
  * the cap_N form used for capabilities newer than the name table.
  */
+/*
+ * Callers detect CAPNG_SET_NO_NEW_PRIVS with #ifdef. It is an enum value, so
+ * the header must also define it as a macro or the test below is always
+ * false and the flag is silently dropped.
+ */
+#ifndef CAPNG_SET_NO_NEW_PRIVS
+#error "CAPNG_SET_NO_NEW_PRIVS cannot be detected with #ifdef"
+#endif
+static void test_no_new_privs_detection(void)
+{
+	unsigned int flags = CAPNG_CLEAR_BOUNDING;
+
+#ifdef CAPNG_SET_NO_NEW_PRIVS
+	flags |= CAPNG_SET_NO_NEW_PRIVS;
+#endif
+	/* The macro must name the enum value, not merely exist. */
+	if (flags != (CAPNG_CLEAR_BOUNDING | 64U)) {
+		puts("CAPNG_SET_NO_NEW_PRIVS macro has the wrong value");
+		abort();
+	}
+}
+
 static void test_name_to_capability(unsigned int last)
 {
 	static const struct {
@@ -219,6 +241,7 @@ int main(void)
 		abort();
 	}
 	test_name_to_capability(last);
+	test_no_new_privs_detection();
 
 	/* A counted list applies every entry or, if rejected, none. */
 	{

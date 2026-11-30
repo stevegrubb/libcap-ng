@@ -126,6 +126,20 @@ Starting with libcap-ng 1.0, unrecognized flags are rejected. Earlier
 releases silently ignore them, so a program that relies on
 .B CAPNG_SET_NO_NEW_PRIVS
 must require libcap-ng 1.0 or later at run time as well as at build time.
+.B CAPNG_SET_NO_NEW_PRIVS
+is also defined as a macro, so a program can request it only when the
+header provides it:
+.PP
+.RS
+.nf
+capng_flags_t flags = CAPNG_DROP_SUPP_GRP | CAPNG_CLEAR_BOUNDING;
+#ifdef CAPNG_SET_NO_NEW_PRIVS
+flags |= CAPNG_SET_NO_NEW_PRIVS;
+#endif
+if (capng_change_id(uid, gid, flags))
+        exit(EXIT_FAILURE);
+.fi
+.RE
 
 Applications that need to support libcap-ng releases older than 0.9.3
 should detect the availability of

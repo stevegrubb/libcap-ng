@@ -71,6 +71,12 @@ typedef enum {  CAPNG_NO_FLAG=0, CAPNG_DROP_SUPP_GRP=1,
 		CAPNG_APPLY_STAGED_GROUPS=16,
 		CAPNG_APPLY_BOUNDING=32,
 		CAPNG_SET_NO_NEW_PRIVS=64 } capng_flags_t;
+/*
+ * Let callers detect this flag with #ifdef. The preprocessor cannot see
+ * enum values, so without this macro #ifdef CAPNG_SET_NO_NEW_PRIVS is always
+ * false and the flag would be silently left out, even with this header.
+ */
+#define CAPNG_SET_NO_NEW_PRIVS CAPNG_SET_NO_NEW_PRIVS
 
 #define CAPNG_UNSET_ROOTID ((uid_t)-1)
 #define CAPNG_SUPPORTS_AMBIENT 1
