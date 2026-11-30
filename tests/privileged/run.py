@@ -25,7 +25,7 @@ AUDIT_CASES = {
     "leader-exit": 1, "worker-exec": 1, "userns": 1,
 }
 KERNEL_CASES = ("exit", "threads", "bounding", "ambient", "procfs",
-                "change-id", "change-id-failure")
+                "change-id", "change-id-failure", "change-id-injected")
 
 
 def digest(path):

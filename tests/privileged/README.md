@@ -17,6 +17,13 @@ The initial suites are:
   `change-id-failure` makes a transition fail after the kernel holds the
   temporary SETUID/SETGID working set and checks that applying the staged
   state afterwards installs only the requested capability.
+  `change-id-injected` fails each step of that drop for real: in a disposable
+  child per step, a seccomp filter makes one syscall (`prctl` for keepcaps or
+  no_new_privs, `capset`, `setresgid`, `setgroups`, `setresuid`) return
+  EPERM. Each case requires the documented return code, IDs and groups
+  matching only the steps before the failure, keepcaps reset, no_new_privs
+  never set, and only the requested capabilities, one below and one above
+  bit 31, staged and installed afterwards.
 * `cap-audit`: production BPF load/attachment and events compared with independent
   `capget` observations. Cases cover low/high bits, legacy headers, kernel
   normalization, failed calls, stale events, concurrent threads, raced buffers,
@@ -130,9 +137,10 @@ unshare --user --map-root-user tests/privileged/cap_audit_live --work userns
 unshare --user --map-root-user tests/privileged/cap_audit_live --work follow
 unshare --user --map-root-user tests/privileged/kernel_workload change-id-failure
 unshare --user --map-auto --map-root-user tests/privileged/kernel_workload change-id
+unshare --user --map-auto --map-root-user tests/privileged/kernel_workload change-id-injected
 ```
 
-The last command needs subordinate IDs for the invoking user so that UID and
+The last two commands need subordinate IDs for the invoking user so that UID and
 GID 65534 exist in the namespace.
 
 These commands validate workload behavior only. They print independent expected

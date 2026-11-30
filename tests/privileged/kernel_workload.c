@@ -4,13 +4,17 @@
  */
 #include "config.h"
 #include "cap-ng.h"
+#include <endian.h>
 #include <errno.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <linux/securebits.h>
 #include <pthread.h>
 #include <pwd.h>
 #include <sched.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -249,6 +253,285 @@ static void change_id_failure(void)
 	puts("PASS: failed capng_change_id leaves only the requested capability");
 }
 
+/* The lowest permitted capability in the upper word, also never borrowed. */
+static int retained_high_bit(void)
+{
+	struct masks m = kernel_masks();
+	unsigned int bit;
+
+	for (bit = 32; bit < 64; bit++)
+		if (m.p & (1ULL << bit))
+			return bit;
+	errno = EPERM;
+	unavailable("no permitted capability above 31 to retain");
+	return -1;
+}
+
+static int get_groups(gid_t **list)
+{
+	int n = getgroups(0, NULL);
+
+	if (n < 0)
+		fail("getgroups");
+	*list = calloc(n ? n : 1, sizeof(gid_t));
+	if (!*list || getgroups(n, *list) != n)
+		fail("getgroups");
+	return n;
+}
+
+#ifdef SECCOMP_MODE_FILTER
+/* seccomp_data holds 64-bit arguments; compare the low word. */
+#if __BYTE_ORDER == __LITTLE_ENDIAN
+#define ARG_LOW(n) (offsetof(struct seccomp_data, args[n]))
+#else
+#define ARG_LOW(n) (offsetof(struct seccomp_data, args[n]) + 4)
+#endif
+
+/*
+ * One step of capng_change_id to fail. On 32-bit ABIs glibc may use the
+ * *32 variants of the ID syscalls, so up to two numbers are matched.
+ */
+struct injection {
+	const char *name;
+	long nr[2];
+	unsigned int nargs;		/* leading arguments to match, 0-2 */
+	unsigned int arg[2];
+	int staged_groups;		/* use CAPNG_APPLY_STAGED_GROUPS */
+	int expected;			/* capng_change_id return code */
+	int gid_changed, uid_changed;
+	int keepcaps_after;
+	int capset_blocked;
+};
+
+#ifdef __NR_setresuid32
+#define NR_SETRESUID { __NR_setresuid, __NR_setresuid32 }
+#define NR_SETRESGID { __NR_setresgid, __NR_setresgid32 }
+#define NR_SETGROUPS { __NR_setgroups, __NR_setgroups32 }
+#else
+#define NR_SETRESUID { __NR_setresuid, __NR_setresuid }
+#define NR_SETRESGID { __NR_setresgid, __NR_setresgid }
+#define NR_SETGROUPS { __NR_setgroups, __NR_setgroups }
+#endif
+
+static const struct injection injections[] = {
+	{ "keepcaps-on", { __NR_prctl, __NR_prctl }, 2,
+	  { PR_SET_KEEPCAPS, 1 }, 0, -2, 0, 0, 0, 0 },
+	{ "capset", { __NR_capset, __NR_capset }, 0, { 0, 0 },
+	  0, -3, 0, 0, 0, 1 },
+	{ "setresgid", NR_SETRESGID, 0, { 0, 0 }, 0, -4, 0, 0, 0, 0 },
+	{ "setgroups-drop", NR_SETGROUPS, 0, { 0, 0 }, 0, -11, 1, 0, 0, 0 },
+	{ "setgroups-staged", NR_SETGROUPS, 0, { 0, 0 }, 1, -14, 1, 0, 0, 0 },
+	{ "setresuid", NR_SETRESUID, 0, { 0, 0 }, 0, -6, 1, 0, 0, 0 },
+	{ "keepcaps-off", { __NR_prctl, __NR_prctl }, 2,
+	  { PR_SET_KEEPCAPS, 0 }, 0, -7, 1, 1, 1, 0 },
+	{ "no-new-privs", { __NR_prctl, __NR_prctl }, 1,
+	  { PR_SET_NO_NEW_PRIVS, 0 }, 0, -18, 1, 1, 0, 0 },
+};
+
+/*
+ * Make the selected syscall fail with EPERM in this process only. The
+ * filter is inherited by nothing that outlives the disposable child.
+ */
+static void inject_failure(const struct injection *in)
+{
+	struct sock_filter f[12];
+	unsigned int n = 0, i;
+	const unsigned int allow = 3 + 2 * in->nargs + 1;
+	struct sock_fprog prog;
+
+	/*
+	 * A jump's offset counts from the next instruction. Compute each one
+	 * from the instruction's own index before storing it: reading n in
+	 * the same expression as n++ is unsequenced.
+	 */
+	f[n] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+				offsetof(struct seccomp_data, nr));
+	n++;
+	f[n] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+				in->nr[0], 1, 0);
+	n++;
+	f[n] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+				in->nr[1], 0, allow - n - 1);
+	n++;
+	for (i = 0; i < in->nargs; i++) {
+		f[n] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+					ARG_LOW(i));
+		n++;
+		f[n] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K,
+					in->arg[i], 0, allow - n - 1);
+		n++;
+	}
+	f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K,
+				SECCOMP_RET_ERRNO | EPERM);
+	f[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K,
+				SECCOMP_RET_ALLOW);
+	require(n == allow + 1, "seccomp program layout");
+	prog.len = n;
+	prog.filter = f;
+	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0))
+		unavailable("install seccomp failure injection");
+}
+
+static int ids_are(uid_t u0, uid_t u1, uid_t u2, uid_t want_u,
+		   gid_t g0, gid_t g1, gid_t g2, gid_t want_g)
+{
+	return u0 == want_u && u1 == want_u && u2 == want_u &&
+	       g0 == want_g && g1 == want_g && g2 == want_g;
+}
+
+/*
+ * One injected failure, in a disposable child. The kernel credentials are
+ * not rolled back (callers are told to exit), but the call must report the
+ * failing step, never leave no_new_privs set after a failure, and leave
+ * libcap-ng staging only what the caller requested.
+ */
+static void injected_case(const struct injection *in, int low, int high)
+{
+	uint64_t want = (1ULL << low) | (1ULL << high);
+	uid_t ru, eu, su, ru0, eu0, su0;
+	gid_t rg, eg, sg, rg0, eg0, sg0, nobody = 65534;
+	gid_t *groups0, *groups;
+	int ngroups0, ngroups, rc, flags;
+	struct masks before = kernel_masks(), m;
+	unsigned int i;
+
+	if (getresuid(&ru0, &eu0, &su0) || getresgid(&rg0, &eg0, &sg0))
+		fail("getresuid/getresgid");
+	ngroups0 = get_groups(&groups0);
+	if (capng_get_caps_process())
+		fail("capng_get_caps_process");
+	capng_clear(CAPNG_SELECT_CAPS);
+	if (capng_update(CAPNG_ADD, CAPNG_EFFECTIVE | CAPNG_PERMITTED, low) ||
+	    capng_update(CAPNG_ADD, CAPNG_EFFECTIVE | CAPNG_PERMITTED, high))
+		fail("stage retained capabilities");
+	flags = CAPNG_CLEAR_BOUNDING | CAPNG_CLEAR_AMBIENT |
+		CAPNG_SET_NO_NEW_PRIVS;
+	if (in->staged_groups) {
+		if (capng_stage_additional_groups(&nobody, 1))
+			fail("stage additional groups");
+		flags |= CAPNG_APPLY_STAGED_GROUPS;
+	} else
+		flags |= CAPNG_DROP_SUPP_GRP;
+
+	inject_failure(in);
+	rc = capng_change_id(65534, 65534, flags);
+	if (rc != in->expected) {
+		fprintf(stderr, "FAIL: %s: expected %d, got %d\n", in->name,
+			in->expected, rc);
+		exit(1);
+	}
+
+	/* The kernel holds exactly the steps before the failing one. */
+	if (getresuid(&ru, &eu, &su) || getresgid(&rg, &eg, &sg))
+		fail("getresuid/getresgid");
+	require(ids_are(ru, eu, su, in->uid_changed ? 65534 : ru0,
+			rg, eg, sg, in->gid_changed ? 65534 : rg0) &&
+		(in->uid_changed || (eu == eu0 && su == su0)) &&
+		(in->gid_changed || (eg == eg0 && sg == sg0)),
+		"IDs differ from the steps that preceded the failure");
+	if (in->expected == -11 || in->expected == -14) {
+		ngroups = get_groups(&groups);
+		require(ngroups == ngroups0 &&
+			!memcmp(groups, groups0, ngroups * sizeof(gid_t)),
+			"blocked setgroups changed the groups");
+		free(groups);
+	}
+	free(groups0);
+	require(prctl(PR_GET_KEEPCAPS, 0, 0, 0, 0) == in->keepcaps_after,
+		"keepcaps differs after the failure");
+	require(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 0 &&
+		status_no_new_privs() == 0,
+		"no_new_privs was set although the transition failed");
+
+	/* Only the requested capabilities remain staged. */
+	require(!capng_have_capability(CAPNG_EFFECTIVE, CAP_SETUID) &&
+		!capng_have_capability(CAPNG_PERMITTED, CAP_SETUID) &&
+		!capng_have_capability(CAPNG_EFFECTIVE, CAP_SETGID) &&
+		!capng_have_capability(CAPNG_PERMITTED, CAP_SETGID) &&
+		!capng_have_capability(CAPNG_EFFECTIVE, CAP_SETPCAP) &&
+		!capng_have_capability(CAPNG_PERMITTED, CAP_SETPCAP),
+		"failed transition left temporary capabilities staged");
+	require(capng_have_capability(CAPNG_PERMITTED, low) &&
+		capng_have_capability(CAPNG_PERMITTED, high),
+		"failed transition lost a requested capability");
+	if (in->capset_blocked) {
+		m = kernel_masks();
+		require(m.e == before.e && m.p == before.p && m.i == before.i,
+			"blocked capset changed the capability sets");
+	} else {
+		/* -18 already installed them; reapplying is idempotent. */
+		if (capng_apply(CAPNG_SELECT_CAPS))
+			fail("apply after failed transition");
+		m = kernel_masks();
+		require(m.e == want && m.p == want && m.i == 0,
+			"apply after failure installed capabilities that were "
+			"not requested");
+	}
+	if (in->expected == -18) {
+		/* Every other change was made, as documented for -18. */
+		for (i = 0; i < 64; i++)
+			require(prctl(PR_CAPBSET_READ, i, 0, 0, 0) <= 0,
+				"bounding set was not cleared before -18");
+	}
+	printf("PASS: %s fails with %d and stages only the request\n",
+	       in->name, rc);
+}
+#endif
+
+/*
+ * change_id_injected - fail each capng_change_id step for real.
+ *
+ * Each case runs in its own child, which installs a seccomp filter so one
+ * syscall fails with EPERM, then requests a full drop with no_new_privs.
+ * The children change only their own credentials and exit.
+ */
+static void change_id_injected(void)
+{
+#ifdef SECCOMP_MODE_FILTER
+	int low = retained_bit(), high = retained_high_bit();
+	unsigned int i;
+	int unavailable_seen = 0;
+
+	require_transition_caps();
+	if (prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 0) {
+		errno = EPERM;
+		unavailable("no_new_privs already set; cannot observe -18");
+	}
+	for (i = 0; i < sizeof(injections) / sizeof(injections[0]); i++) {
+		int status;
+		pid_t child;
+
+		fflush(NULL);
+		child = fork();
+		if (child < 0)
+			fail("fork");
+		if (!child) {
+			injected_case(&injections[i], low, high);
+			fflush(NULL);
+			_exit(0);
+		}
+		if (waitpid(child, &status, 0) != child)
+			fail("waitpid");
+		if (WIFEXITED(status) && WEXITSTATUS(status) == 77)
+			unavailable_seen = 1;
+		else if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+			fprintf(stderr, "FAIL: injected case %s: %s %d\n",
+				injections[i].name,
+				WIFSIGNALED(status) ? "signal" : "exit",
+				WIFSIGNALED(status) ? WTERMSIG(status) :
+				WEXITSTATUS(status));
+			exit(1);
+		}
+	}
+	if (unavailable_seen)
+		exit(77);
+	puts("PASS: every injected capng_change_id failure was contained");
+#else
+	errno = ENOSYS;
+	unavailable("seccomp filters absent from build headers");
+#endif
+}
+
 static void mount_namespace(void)
 {
 	if (unshare(CLONE_NEWNS))
@@ -474,6 +757,8 @@ int main(int argc, char **argv)
 		change_id();
 	else if (!strcmp(argv[1], "change-id-failure"))
 		change_id_failure();
+	else if (!strcmp(argv[1], "change-id-injected"))
+		change_id_injected();
 	else if (!strcmp(argv[1], "ambient"))
 		ambient_exec("/proc/self/exe");
 	else if (!strcmp(argv[1], "ambient-child") && argc == 3) {
