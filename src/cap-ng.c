@@ -1283,6 +1283,15 @@ int capng_apply_caps_fd(int fd)
 #endif
 }
 
+/*
+ * Every flag capng_change_id implements. Keep this private: a mask in the
+ * header would be compiled into callers and go stale when flags are added.
+ */
+#define CHANGE_ID_KNOWN_FLAGS (CAPNG_DROP_SUPP_GRP | CAPNG_CLEAR_BOUNDING | \
+	CAPNG_INIT_SUPP_GRP | CAPNG_CLEAR_AMBIENT | \
+	CAPNG_APPLY_STAGED_GROUPS | CAPNG_APPLY_BOUNDING | \
+	CAPNG_SET_NO_NEW_PRIVS)
+
 // Change uids keeping/removing only certain capabilities
 enum {
 	TMP_SETPCAP_E = 1 << 0,
@@ -1363,6 +1372,17 @@ int capng_change_id(int uid, int gid, capng_flags_t flag)
 	// Before updating, we expect that the data is initialized to something
 	if (m.state < CAPNG_INIT) {
 		ret = -1;
+		goto out;
+	}
+	/*
+	 * Reject flags this release does not implement before changing
+	 * anything. Ignoring one would report success without the requested
+	 * protection, for example a program built against a newer header
+	 * that asks a future flag to harden the process.
+	 */
+	if ((unsigned int)flag & ~(unsigned int)CHANGE_ID_KNOWN_FLAGS) {
+		errno = EINVAL;
+		ret = -19;
 		goto out;
 	}
 	// Validate mutually exclusive staged-group combinations up front.

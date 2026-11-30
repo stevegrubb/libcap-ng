@@ -1,4 +1,4 @@
-.TH "CAPNG_CHANGE_ID" "3" "Mar 2026" "Red Hat" "Libcap-ng API"
+.TH "CAPNG_CHANGE_ID" "3" "Nov 2026" "Red Hat" "Libcap-ng API"
 .SH NAME
 capng_change_id \- change the credentials retaining capabilities
 .SH "SYNOPSIS"
@@ -113,7 +113,19 @@ This returns 0 on success and a negative number on failure.
 -17 means CAPNG_APPLY_BOUNDING and CAPNG_CLEAR_BOUNDING were both set
 .TP
 -18 means setting no_new_privs for CAPNG_SET_NO_NEW_PRIVS failed; all other changes were made
+.TP
+-19 means
+.I flag
+contains a value this version of libcap-ng does not recognize; nothing was changed and
+.I errno
+is set to
+.B EINVAL
 .RE
+
+Starting with libcap-ng 1.0, unrecognized flags are rejected. Earlier
+releases silently ignore them, so a program that relies on
+.B CAPNG_SET_NO_NEW_PRIVS
+must require libcap-ng 1.0 or later at run time as well as at build time.
 
 Applications that need to support libcap-ng releases older than 0.9.3
 should detect the availability of
