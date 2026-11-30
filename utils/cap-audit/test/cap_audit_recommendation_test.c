@@ -517,17 +517,35 @@ int main(void)
 	state.capset_observed = 0;
 	memset(&state.app.capset, 0, sizeof(state.app.capset));
 	output = capture_analysis();
+	/* Users paste the snippet, so it must check every result. */
 	if (!contains_tokens(output,
 		(const char *const[]) {
-			"capng_updatev(CAPNG_ADD",
+			"if (capng_updatev(CAPNG_ADD",
 			"CAP_DAC_OVERRIDE",
 			"CAP_FOWNER",
 			"CAP_NET_BIND_SERVICE",
-			"-1);",
-		}, 5) || strstr(output, ", DAC_OVERRIDE"))
-		fail("C recommendation did not use CAP_ constants");
+			"-1)) {",
+			"perror(\"capng_updatev\");",
+			"if (capng_change_id(",
+		}, 7) || strstr(output, ", DAC_OVERRIDE") ||
+	    strstr(output, "    capng_updatev("))
+		fail("C recommendation did not use checked CAP_ constants");
 	if (strstr(output, "    AmbientCapabilities="))
 		fail("Generic recommendation inferred ambient delivery");
+	free(output);
+
+	state.app.prog_type = PYTHON;
+	output = capture_analysis();
+	if (!contains_tokens(output,
+		(const char *const[]) {
+			"if capng.capng_updatev(capng.CAPNG_ADD",
+			"capng.CAPNG_PERMITTED",
+			"-1):",
+			"Error: capng_updatev failed",
+			"e = capng.capng_change_id(",
+		}, 5) || strstr(output, "    capng.capng_updatev("))
+		fail("Python recommendation did not check capng_updatev");
+	state.app.prog_type = ELF;
 
 	free(output);
 	puts("cap-audit service recommendation tests passed");

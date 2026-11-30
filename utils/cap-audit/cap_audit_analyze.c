@@ -1478,9 +1478,16 @@ void analyze_capabilities(void)
 				printf("    #include <stdlib.h>\n");
 				printf("    ...\n");
 				printf("    capng_clear(CAPNG_SELECT_BOTH);\n");
-				print_updatev_wrapped("    capng_updatev(CAPNG_ADD, "
+				/*
+				 * Check every result: users paste this code,
+				 * and capng_updatev is warn_unused_result.
+				 */
+				print_updatev_wrapped("    if (capng_updatev(CAPNG_ADD, "
 						      "CAPNG_EFFECTIVE|CAPNG_PERMITTED",
-						      "CAP_", "-1);\n");
+						      "CAP_", "-1)) {\n");
+				printf("\tperror(\"capng_updatev\");\n");
+				printf("\texit(EXIT_FAILURE);\n");
+				printf("    }\n");
 				printf("    if (capng_change_id(uid, gid, "
 				       "CAPNG_DROP_SUPP_GRP | "
 				       "CAPNG_CLEAR_BOUNDING)) {\n");
@@ -1493,11 +1500,13 @@ void analyze_capabilities(void)
 				printf("    import _capng as capng\n");
 				printf("    ...\n");
 				printf("    capng.capng_clear(capng.CAPNG_SELECT_BOTH)\n");
-				print_updatev_wrapped("    capng.capng_updatev("
+				print_updatev_wrapped("    if capng.capng_updatev("
 						      "capng.CAPNG_ADD, "
 						      "capng.CAPNG_EFFECTIVE|"
 						      "capng.CAPNG_PERMITTED",
-						      "capng.", "-1)\n");
+						      "capng.", "-1):\n");
+				printf("\tprint(\"Error: capng_updatev failed\")\n");
+				printf("\tsys.exit(1)\n");
 				printf("    e = capng.capng_change_id(uid, gid, "
 				       "capng.CAPNG_DROP_SUPP_GRP | "
 				       "capng.CAPNG_CLEAR_BOUNDING)\n");
