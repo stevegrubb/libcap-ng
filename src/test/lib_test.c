@@ -117,7 +117,8 @@ static capng_results_t expected_caps_result(uint64_t set, unsigned int last)
 /*
  * capng_name_to_capability parses names that utilities such as filecap
  * take from the command line. Anchor known names to the header constants,
- * then check that every name the library prints parses back.
+ * then check that every name the library prints parses back, including
+ * the cap_N form used for capabilities newer than the name table.
  */
 static void test_name_to_capability(unsigned int last)
 {
@@ -134,8 +135,13 @@ static void test_name_to_capability(unsigned int last)
 	};
 	static const char *const invalid[] = {
 		"", "chow", "chown ", " chown", "chownx", "not_a_capability",
+		/* cap_N takes only decimal digits below 64. */
+		"cap_", "cap_64", "cap_100", "cap_-1", "cap_+1", "cap_ 1",
+		"cap_1 ", "cap_1x", "cap_0x1", "cap_1.0", "capx1", "cap1",
+		"cap_99999999999999999999", "cap_4294967297",
 	};
 	unsigned int i;
+	char numeric[16];
 
 	for (i = 0; i < sizeof(known) / sizeof(known[0]); i++) {
 		if (capng_name_to_capability(known[i].name) != known[i].value) {
@@ -160,9 +166,6 @@ static void test_name_to_capability(unsigned int last)
 			printf("No name for capability %u\n", i);
 			abort();
 		}
-		/* cap_N is printed for capabilities newer than the table. */
-		if (strncmp(name, "cap_", 4) == 0)
-			continue;
 		for (j = 0; name[j] && j < sizeof(upper) - 1; j++)
 			upper[j] = toupper((unsigned char)name[j]);
 		upper[j] = 0;
@@ -171,6 +174,27 @@ static void test_name_to_capability(unsigned int last)
 			printf("Name %s does not parse back to %u\n", name, i);
 			abort();
 		}
+	}
+	/*
+	 * capng_capability_to_name prints cap_N for capabilities newer than
+	 * the name table. Accept that form for every storable number, in
+	 * either case, independent of what the running kernel supports.
+	 */
+	for (i = 0; i < 64; i++) {
+		snprintf(numeric, sizeof(numeric), "cap_%u", i);
+		if (capng_name_to_capability(numeric) != (int)i) {
+			printf("Failed name_to_capability for %s\n", numeric);
+			abort();
+		}
+		snprintf(numeric, sizeof(numeric), "CAP_%u", i);
+		if (capng_name_to_capability(numeric) != (int)i) {
+			printf("Failed name_to_capability for %s\n", numeric);
+			abort();
+		}
+	}
+	if (capng_name_to_capability("cap_007") != 7) {
+		puts("Failed name_to_capability for leading zeros");
+		abort();
 	}
 }
 
