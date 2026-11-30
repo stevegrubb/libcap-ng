@@ -46,6 +46,14 @@
 - Distinguish absent protocols from failed socket reads in netcap --advanced
 - Fix netcap --advanced builds with Linux 3.8 kernel headers
 - Report unsupported ambient sets as empty with older kernel headers
+- Keep filecap reporting after a file with malformed capability data
+- Fix netcap --advanced attributing reuseport to the wrong socket
+- Accept cap_N capability names in capng_name_to_capability and filecap
+- Reject unrecognized flags in capng_change_id
+- Add CAPNG_SUPPORTS_NO_NEW_PRIVS to detect CAPNG_SET_NO_NEW_PRIVS
+- Fix capability names in cap-audit's Python code recommendation
+- Check capng_updatev results in cap-audit's code recommendations
+- Escape backslashes in untrusted text shown by the utilities
 
 0.9.6
 - Fix supplementary group changes in capng_change_id
