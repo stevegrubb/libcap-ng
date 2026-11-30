@@ -18,6 +18,7 @@
 
 #include "proc-llist.h"
 #include "proc-output.h"
+#include "proc-sanitize.h"
 
 int parse_u32_hex_or_dec(const char *s, unsigned int *out);
 int parse_process_stat(const char *buf, char *cmd, size_t size, int *ppid);
@@ -219,6 +220,82 @@ static void test_list_inode_iteration(void)
 	list_clear(&list);
 }
 
+/* Decode \xNN sequences; any other backslash makes the encoding ambiguous. */
+static char *decode_escapes(const char *s)
+{
+	char *out = malloc(strlen(s) + 1), *o = out;
+	unsigned int byte;
+
+	if (!out)
+		fail("Cannot allocate decode buffer");
+	while (*s) {
+		if (*s != '\\') {
+			*o++ = *s++;
+			continue;
+		}
+		if (s[1] != 'x' || sscanf(s + 2, "%2X", &byte) != 1 ||
+		    !s[2] || !s[3])
+			fail("Sanitized text has a bare backslash");
+		*o++ = (char)byte;
+		s += 4;
+	}
+	*o = '\0';
+	return out;
+}
+
+/*
+ * Terminal text must not contain control bytes, and the escaping must be
+ * reversible, or a crafted name could display exactly like a different one.
+ */
+static void test_sanitize_untrusted_field(void)
+{
+	static const struct {
+		const char *in, *out;
+	} cases[] = {
+		{ "plain", "plain" },
+		{ "a\\b", "a\\x5Cb" },
+		/* The text \x1B and an ESC byte must look different. */
+		{ "\\x1B", "\\x5Cx1B" },
+		{ "\x1b[2J", "\\x1B[2J" },
+		{ "\\\\", "\\x5C\\x5C" },
+		{ "x\x7f", "x\\x7F" },
+		{ "\xc3\xa9", "\xc3\xa9" },
+		/* A C1 byte inside valid UTF-8 escapes the whole character. */
+		{ "\xe2\x82\xac", "\\xE2\\x82\\xAC" },
+		{ "\x9b" "1m", "\\x9B1m" },
+	};
+	static const char *const reversible[] = {
+		"\\x41", "\\", "end\\", "\\x", "\\x4", "a\\nb", "\\\x1b",
+		"\xe2\x82\xac\\x1B", "/usr/bin/\\x1B[31mping",
+	};
+	size_t i;
+
+	if (sanitize_untrusted_field(NULL) != NULL)
+		fail("NULL input was not rejected");
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		char *out = sanitize_untrusted_field(cases[i].in);
+
+		if (!out || strcmp(out, cases[i].out)) {
+			fprintf(stderr, "Expected %s, got %s\n", cases[i].out,
+				out ? out : "(null)");
+			fail("Unexpected sanitized text");
+		}
+		free(out);
+	}
+	for (i = 0; i < sizeof(reversible) / sizeof(reversible[0]); i++) {
+		char *out = sanitize_untrusted_field(reversible[i]);
+		char *back;
+
+		if (!out)
+			fail("Cannot sanitize text");
+		back = decode_escapes(out);
+		if (strcmp(back, reversible[i]))
+			fail("Sanitized text does not decode to its input");
+		free(back);
+		free(out);
+	}
+}
+
 int main(void)
 {
 	test_process_stat();
@@ -226,6 +303,7 @@ int main(void)
 	test_utf8_tree_output();
 	test_parse_u32_hex_or_dec();
 	test_list_inode_iteration();
+	test_sanitize_untrusted_field();
 	puts("Direct utility logic tests passed");
 	return 0;
 }

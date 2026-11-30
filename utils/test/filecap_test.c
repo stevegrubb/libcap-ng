@@ -214,7 +214,8 @@ int main(void)
 		{ "utf8-continuation-\303\233",
 		  "utf8-continuation-\\xC3\\x9B" },
 		{ "ordinary", "ordinary" },
-		{ "literal\\x1B-é", "literal\\x1B-é" },
+		/* Backslash is escaped so this cannot pass for an ESC byte. */
+		{ "literal\\x1B-é", "literal\\x5Cx1B-é" },
 	};
 	static const char *const sets[] = {
 		"effective", "permitted", "effective",

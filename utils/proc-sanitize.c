@@ -55,6 +55,11 @@ size_t proc_utf8_char_len(const unsigned char *s)
  * sanitize_untrusted_field - escape terminal control bytes in untrusted text.
  * @src: NUL-terminated metadata or pathname, or NULL.
  *
+ * Control bytes and backslash are written as \xNN. Escaping backslash keeps
+ * the encoding unambiguous: otherwise a name containing the four characters
+ * \x1B would display exactly like a name containing an ESC byte, and one
+ * file could pose as another in a report.
+ *
  * Returns caller-owned sanitized text, or NULL for NULL input or allocation
  * failure.
  */
@@ -77,7 +82,8 @@ char *sanitize_untrusted_field(const char *src)
 		 * UTF-8. Escape the whole character to avoid a partial glyph.
 		 */
 		for (i = 0; i < len; i++)
-			if (p[i] < 0x20 || (p[i] >= 0x7f && p[i] <= 0x9f))
+			if (p[i] < 0x20 || (p[i] >= 0x7f && p[i] <= 0x9f) ||
+			    p[i] == '\\')
 				break;
 		if (i == len) {
 			memcpy(out, p, len);
