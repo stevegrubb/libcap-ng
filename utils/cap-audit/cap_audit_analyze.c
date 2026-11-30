@@ -1504,7 +1504,7 @@ void analyze_capabilities(void)
 						      "capng.CAPNG_ADD, "
 						      "capng.CAPNG_EFFECTIVE|"
 						      "capng.CAPNG_PERMITTED",
-						      "capng.", "-1):\n");
+						      "capng.CAP_", "-1):\n");
 				printf("\tprint(\"Error: capng_updatev failed\")\n");
 				printf("\tsys.exit(1)\n");
 				printf("    e = capng.capng_change_id(uid, gid, "

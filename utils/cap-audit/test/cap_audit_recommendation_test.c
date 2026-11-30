@@ -539,12 +539,18 @@ int main(void)
 	if (!contains_tokens(output,
 		(const char *const[]) {
 			"if capng.capng_updatev(capng.CAPNG_ADD",
-			"capng.CAPNG_PERMITTED",
+			"capng.CAP_DAC_OVERRIDE",
+			"capng.CAP_FOWNER",
+			"capng.CAP_NET_BIND_SERVICE",
 			"-1):",
 			"Error: capng_updatev failed",
 			"e = capng.capng_change_id(",
-		}, 5) || strstr(output, "    capng.capng_updatev("))
+		}, 7) || strstr(output, "    capng.capng_updatev("))
 		fail("Python recommendation did not check capng_updatev");
+	/* The bindings export CAP_ names; a bare name raises AttributeError. */
+	if (strstr(output, "capng.DAC_OVERRIDE") ||
+	    strstr(output, "capng.NET_BIND_SERVICE"))
+		fail("Python recommendation used names the bindings lack");
 	state.app.prog_type = ELF;
 
 	free(output);
