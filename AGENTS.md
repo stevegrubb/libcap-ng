@@ -77,9 +77,11 @@ Preserve glibc and musl support and optional kernel-header features. Avoid assum
 guarantee runtime kernel support. Match validation to the configurations and
 architectures affected by a change.
 
-The current CI covers glibc, musl, and LTO builds, but does not enable Python
-bindings or cap-audit. A green CI run does not establish coverage of those
-optional components. Consult `.github/workflows/build.yml` for the actual jobs.
+The current CI builds cap-audit on glibc under ASan and UBSan and on musl,
+and the Python bindings on musl only. One glibc LTO build stays minimal,
+without either. CI runs only `make check`, so a green run does not establish
+live BPF attachment, verifier acceptance, or Python bindings on glibc.
+Consult `.github/workflows/build.yml` for the actual jobs.
 
 Preserve public API and ABI compatibility. Update affected man pages when
 changing documented behavior, and keep text, JSON, and YAML output consistent
