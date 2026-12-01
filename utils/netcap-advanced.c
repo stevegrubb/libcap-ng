@@ -2045,14 +2045,17 @@ static int parse_u32_hex_or_dec(const char *s, unsigned int *out)
 		base = 16;
 	if (base == 10 && strlen(s) > 3 && s[0] == '0')
 		base = 16;
+	errno = 0;
 	v = strtoul(s, &end, base);
 	if (end == s || *end)
 		return -1;
 	/*
 	 * The caller stores CIDs, ports, and similar procfs fields in u32s.
 	 * Reject oversized text values so they cannot wrap into a false match.
+	 * On 32-bit systems strtoul saturates at UINT_MAX on overflow, so
+	 * the value alone cannot distinguish overflow from a valid maximum.
 	 */
-	if (v > UINT_MAX)
+	if (errno == ERANGE || v > UINT_MAX)
 		return -1;
 	*out = (unsigned int)v;
 	return 0;

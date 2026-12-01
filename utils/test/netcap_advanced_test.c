@@ -690,9 +690,19 @@ static void test_vsock_table(void)
 	if (parse_u32_hex_or_dec("1024", &v) || v != 1024 ||
 	    parse_u32_hex_or_dec("0x1F", &v) || v != 31 ||
 	    parse_u32_hex_or_dec("0A", &v) || v != 10 ||
+	    parse_u32_hex_or_dec("0", &v) || v != 0 ||
+	    parse_u32_hex_or_dec("4294967295", &v) || v != UINT_MAX ||
+	    parse_u32_hex_or_dec("0xFFFFFFFF", &v) || v != UINT_MAX ||
 	    !parse_u32_hex_or_dec("", &v) || !parse_u32_hex_or_dec("12z", &v) ||
-	    !parse_u32_hex_or_dec("0x100000000", &v))
+	    !parse_u32_hex_or_dec("0x100000000", &v) ||
+	    !parse_u32_hex_or_dec("4294967296", &v) ||
+	    !parse_u32_hex_or_dec("18446744073709551616", &v) ||
+	    !parse_u32_hex_or_dec("0x10000000000000000", &v))
 		fail("VSOCK numeric tokens were misparsed");
+	/* An earlier overflow must not cause a valid maximum value to fail. */
+	errno = ERANGE;
+	if (parse_u32_hex_or_dec("4294967295", &v) || v != UINT_MAX)
+		fail("VSOCK numeric parsing did not recover after overflow");
 
 	write_fixture(path, "Num Local Remote Type St Inode\n"
 		      "0 3:1024 0:0 1 0A 6001\n"
