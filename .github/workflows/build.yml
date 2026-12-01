@@ -65,8 +65,8 @@ jobs:
               ./autogen.sh
               ./configure $CONFIGURE_FLAGS
               grep -q "define HAVE_NETCAP_BLUETOOTH 1" config.h
-              make -j20
-              make -j20 check
+              make -j8
+              make -j8 check
             '
 
   alpine-musl:
@@ -97,6 +97,6 @@ jobs:
               ./autogen.sh
               ./configure --enable-cap-audit --with-python3
               grep -q "define HAVE_NETCAP_BLUETOOTH 1" config.h
-              make -j32
-              make -j32 check
+              make -j8
+              make -j8 check
             '
